@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Registra visita</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 0; padding: 18px 18px 40px; background: #f4f7fb; color: #12263a; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: #4a5d70; font-size: 16px; margin: 0 0 14px; }
+  label { display: block; font-size: 15px; color: #4a5d70; margin: 0 0 4px; }
+  input[type=text] { width: 100%; box-sizing: border-box; padding: 13px; font: inherit; font-size: 18px; border: 2px solid #c9d4e0; border-radius: 12px; margin-bottom: 12px; }
+  .avviso { background: #fff7e0; border: 2px solid #f0d58a; border-radius: 12px; padding: 10px 12px; font-size: 15px; line-height: 1.4; margin-bottom: 14px; }
+  button { display: block; width: 100%; padding: 24px; border: 0; border-radius: 18px; background: #c0392b; color: #fff; font: inherit; font-size: 24px; font-weight: 700; }
+  button.fine { background: #1e6b3a; }
+  button.sicura { background: #b9770e; }
+  button.sec { background: #3a5a7c; font-size: 18px; padding: 14px; margin-top: 10px; }
+  button:disabled { background: #8a8f95; }
+  #tempo { margin-top: 12px; font-size: 40px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; }
+  #stato { margin-top: 6px; text-align: center; font-size: 16px; color: #4a5d70; min-height: 22px; }
+  #allarme { display: none; margin-top: 14px; padding: 14px; border-radius: 14px; background: #c0392b; color: #fff; font-size: 18px; font-weight: 700; line-height: 1.35; }
+  #ok { display: none; margin-top: 14px; padding: 16px; border-radius: 14px; background: #1e6b3a; color: #fff; font-size: 20px; font-weight: 700; line-height: 1.35; }
+  #errore { display: none; margin-top: 14px; padding: 14px; border-radius: 14px; background: #fde8e6; color: #8a1f14; font-size: 17px; line-height: 1.35; }
+  details { margin-top: 18px; font-size: 13px; color: #4a5d70; }
+  pre { white-space: pre-wrap; word-break: break-word; margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<h1>🎙️ Registra visita</h1>
+<p class="sub" id="cliente"></p>
+<div id="nomeBox" hidden>
+  <label for="nome">Nome del cliente (se non è in elenco)</label>
+  <input type="text" id="nome" autocomplete="off" autocapitalize="words">
+</div>
+<div class="avviso" id="avviso">Puoi bloccare lo schermo e mettere il telefono in tasca. <b>Non usare altre app con video o audio e non rispondere a telefonate</b>: interrompono la registrazione.</div>
+<button id="vai" type="button">● Registra</button>
+<div id="tempo">0:00</div>
+<div id="stato"></div>
+<div id="allarme"></div>
+<div id="ok"></div>
+<div id="errore"></div>
+<button id="nuova" class="sec" type="button" hidden>Nuova registrazione</button>
+<details><summary>Dettagli tecnici</summary><pre id="log"></pre></details>
+<script>
+(function () {
+  var URL_RICEVITORE = "https://script.google.com/macros/s/AKfycbyG42iT8tUeK7k8_cHLGKch1ZfyAWouAxofTd2v1CDpP8rubTLvnXkoO02FljyWTyQ8/exec";
+  var $ = function (i) { return document.getElementById(i); };
+  var vai = $("vai"), tempo = $("tempo"), stato = $("stato"), allarme = $("allarme"), okBox = $("ok"), errBox = $("errore"), logEl = $("log");
+  function log(t) { logEl.textContent += new Date().toLocaleTimeString("it-IT") + " " + t + "\n"; }
+
+  /* parametri: numero cliente nel link (?id=) e chiave nell'indirizzo dopo il # (non viene mai inviata ai server) */
+  var q = new URLSearchParams(location.search);
+  var ID = (q.get("id") || "").replace(/[^0-9]/g, "").slice(0, 8);
+  var K = "";
+  var mk = /[#&]k=([0-9A-Za-z_-]+)/.exec(location.hash);
+  try {
+    if (mk) { K = mk[1]; localStorage.setItem("regK", K); } else { K = localStorage.getItem("regK") || ""; }
+  } catch (e) { K = mk ? mk[1] : ""; }
+  if (history.replaceState && location.hash) { try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {} }
+  $("cliente").textContent = ID ? "Cliente numero " + ID : "Cliente non collegato: scrivi il nome qui sotto";
+  if (!ID) $("nomeBox").hidden = false;
+  if (!K) { errBox.style.display = "block"; errBox.textContent = "Manca la chiave: apri questa pagina dal tastino dell'app (o dal link che ti è stato mandato)."; vai.disabled = true; }
+
+  /* coda sul telefono (IndexedDB), con ripiego in memoria */
+  var DB = null, MEM = {}, ordine = 0;
+  function apriDb() {
+    return new Promise(function (ok) {
+      try {
+        var r = indexedDB.open("registratore", 1);
+        r.onupgradeneeded = function () { r.result.createObjectStore("coda", { keyPath: "chiave" }); };
+        r.onsuccess = function () { DB = r.result; ok(); };
+        r.onerror = function () { ok(); };
+      } catch (e) { ok(); }
+    });
+  }
+  function idbPut(o) {
+    if (!DB) { MEM[o.chiave] = o; return Promise.resolve(); }
+    return new Promise(function (ok, ko) { var t = DB.transaction("coda", "readwrite"); t.objectStore("coda").put(o); t.oncomplete = ok; t.onerror = function () { ko(t.error); }; });
+  }
+  function idbDel(k) {
+    if (!DB) { delete MEM[k]; return Promise.resolve(); }
+    return new Promise(function (ok, ko) { var t = DB.transaction("coda", "readwrite"); t.objectStore("coda").delete(k); t.oncomplete = ok; t.onerror = function () { ko(t.error); }; });
+  }
+  function idbAll() {
+    if (!DB) { return Promise.resolve(Object.keys(MEM).map(function (k) { return MEM[k]; }).sort(function (a, b) { return a.ord - b.ord; })); }
+    return new Promise(function (ok, ko) { var q2 = DB.transaction("coda").objectStore("coda").getAll(); q2.onsuccess = function () { ok(q2.result.sort(function (a, b) { return a.ord - b.ord; })); }; q2.onerror = function () { ko(q2.error); }; });
+  }
+  function nuovoOrd() { ordine++; return Date.now() * 1000 + (ordine % 1000); }
+
+  function b64(buf) {
+    var b = new Uint8Array(buf), s = "", i;
+    for (i = 0; i < b.length; i += 0x8000) { s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); }
+    return btoa(s);
+  }
+
+  /* invio a Drive */
+  var inviando = false, inviati = 0, bloccoChiave = false, finito = false;
+  function aggiornaStato(pend) {
+    if (bloccoChiave) { stato.textContent = ""; return; }
+    if (!sid) { stato.textContent = pend ? "Ci sono " + pend + " pezzi di una registrazione precedente da inviare…" : ""; return; }
+    stato.textContent = (inviati ? "Inviati " + inviati + " pezzi su Drive" : "Registrazione in corso") + (pend ? " · " + pend + " in attesa" : "");
+  }
+  async function inviaTutto() {
+    if (inviando || bloccoChiave || !K) return;
+    inviando = true;
+    try {
+      for (;;) {
+        var l = await idbAll();
+        aggiornaStato(l.length);
+        if (!l.length) break;
+        var it = l[0], p = { k: K, sid: it.sid, tipo: it.tipo };
+        if (it.tipo === "audio") { p.seg = it.seg; p.n = it.n; p.dati = b64(it.buf); }
+        else { for (var x in it.json) { if (x !== "tipo" && x !== "k") p[x] = it.json[x]; } }
+        var ctl = new AbortController(), to = setTimeout(function () { ctl.abort(); }, 60000);
+        var r = await fetch(URL_RICEVITORE, { method: "POST", body: JSON.stringify(p), signal: ctl.signal });
+        clearTimeout(to);
+        var j = await r.json();
+        if (j && j.ok) { await idbDel(it.chiave); inviati++; }
+        else {
+          log("ricevitore: " + (j && j.err));
+          if (j && j.err === "chiave") { bloccoChiave = true; errBox.style.display = "block"; errBox.textContent = "La chiave non è valida: apri la pagina dal tastino dell'app. Le registrazioni restano sul telefono."; }
+          break;
+        }
+      }
+    } catch (e) { log("invio rimandato: " + e.message); }
+    inviando = false;
+    var resto = (await idbAll()).length;
+    aggiornaStato(resto);
+    if (finito && resto === 0) mostraFatto();
+  }
+  setInterval(function () { if (!inviando) inviaTutto(); }, 8000);
+  window.addEventListener("online", function () { inviaTutto(); });
+
+  /* registrazione */
+  var sid = "", t0 = 0, timer = null, attiva = false, fermaTutto = false, S = null, nSeg = 0, segmenti = [], buchi = [], gapDa = null, lock = null, catena = Promise.resolve(), tipo = "", confermaFine = null, nomeCli = "";
+  function trascorsi() { return Math.round((Date.now() - t0) / 1000); }
+  function fmt(s) { return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2); }
+  function nuovaSid() {
+    var d = new Date(), z = function (n) { return ("0" + n).slice(-2); };
+    var casuale = Math.random().toString(36).slice(2, 5);
+    return d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + "-" + z(d.getHours()) + z(d.getMinutes()) + z(d.getSeconds()) + "-" + (ID ? "id" + ID : "nuovo") + "-" + casuale;
+  }
+  function mostraAllarme(t) { allarme.style.display = "block"; allarme.textContent = t; }
+  function nascondiAllarme() { allarme.style.display = "none"; }
+
+  async function avviaSegmento() {
+    var stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    nSeg++;
+    var seg = { numero: nSeg, n: 0, stream: stream, rec: null };
+    S = seg; segmenti.push({ seg: nSeg, da: trascorsi(), nChunk: 0 });
+    var tr = stream.getAudioTracks()[0];
+    tr.onmute = function () { if (!attiva || S !== seg) return; if (gapDa === null) gapDa = trascorsi(); log("microfono in pausa a " + fmt(gapDa)); mostraAllarme("⚠ Registrazione interrotta (telefonata o altra app con audio). Torna su questa pagina: riprendo da sola."); };
+    tr.onunmute = function () { if (!attiva || S !== seg) return; log("microfono di nuovo attivo"); if (gapDa !== null) { buchi.push({ da: gapDa, a: trascorsi() }); gapDa = null; } nascondiAllarme(); };
+    tr.onended = function () { if (attiva && S === seg) { log("microfono terminato"); if (gapDa === null) gapDa = trascorsi(); mostraAllarme("⚠ Registrazione interrotta. Torna su questa pagina: riprendo da sola."); } };
+    var tipi = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"];
+    tipo = "";
+    for (var i = 0; i < tipi.length; i++) { if (MediaRecorder.isTypeSupported(tipi[i])) { tipo = tipi[i]; break; } }
+    var rec = tipo ? new MediaRecorder(stream, { mimeType: tipo }) : new MediaRecorder(stream);
+    seg.rec = rec;
+    rec.ondataavailable = function (ev) {
+      if (!ev.data || !ev.data.size) return;
+      seg.n++;
+      var n = seg.n, blob = ev.data, sg = segmenti[segmenti.length - 1];
+      if (sg && sg.seg === seg.numero) sg.nChunk = n;
+      catena = catena.then(async function () {
+        var buf = await blob.arrayBuffer();
+        await idbPut({ chiave: sid + "|a|" + seg.numero + "|" + n, sid: sid, tipo: "audio", seg: seg.numero, n: n, buf: buf, ord: nuovoOrd() });
+      }).then(function () { inviaTutto(); }).catch(function (e) { log("salvataggio sul telefono: " + e.message); });
+    };
+    rec.onstop = function () { stream.getTracks().forEach(function (t) { t.stop(); }); if (fermaTutto && S === seg) finalizza(); };
+    rec.start(10000);
+    log("segmento " + nSeg + " partito (" + (tipo || "formato predefinito") + ")");
+  }
+
+  async function ripresa() {
+    if (!attiva || fermaTutto || !S) return;
+    var tr = S.stream.getAudioTracks()[0];
+    var rotto = !tr || tr.readyState === "ended" || tr.muted || S.rec.state === "inactive";
+    if (!rotto) return;
+    log("provo a riprendere");
+    try {
+      var vecchio = S;
+      try { if (vecchio.rec.state !== "inactive") vecchio.rec.stop(); } catch (e) {}
+      await avviaSegmento();
+      if (gapDa !== null) { buchi.push({ da: gapDa, a: trascorsi() }); gapDa = null; }
+      nascondiAllarme(); vai.textContent = "■ Fine"; vai.className = "fine";
+      log("ripresa riuscita");
+    } catch (e) {
+      log("ripresa non riuscita: " + e.name);
+      if (gapDa === null) gapDa = trascorsi();
+      mostraAllarme("⚠ Registrazione ferma. Tocca il bottone «Riprendi».");
+      vai.textContent = "▶ Riprendi"; vai.className = "";
+      S = { rec: { state: "inactive" }, stream: { getAudioTracks: function () { return []; } }, numero: -1 };
+    }
+  }
+
+  document.addEventListener("visibilitychange", async function () {
+    if (!attiva) return;
+    log(document.hidden ? "pagina nascosta" : "pagina di nuovo visibile");
+    if (!document.hidden) {
+      if ("wakeLock" in navigator) { try { lock = await navigator.wakeLock.request("screen"); } catch (e) {} }
+      setTimeout(ripresa, 400);
+    }
+  });
+  setInterval(function () { if (attiva && !document.hidden) ripresa(); }, 3000);
+
+  async function inizia() {
+    errBox.style.display = "none"; okBox.style.display = "none"; nascondiAllarme();
+    if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) || typeof MediaRecorder === "undefined") { errBox.style.display = "block"; errBox.textContent = "Questo telefono non permette di registrare da qui."; return; }
+    nomeCli = ($("nome").value || "").trim();
+    sid = nuovaSid(); nSeg = 0; segmenti = []; buchi = []; gapDa = null; fermaTutto = false; finito = false; inviati = 0;
+    try { await avviaSegmento(); }
+    catch (e) { errBox.style.display = "block"; errBox.textContent = "Microfono non concesso (" + e.name + "). Controlla i permessi di Safari per questo sito."; sid = ""; return; }
+    attiva = true; t0 = Date.now();
+    segmenti[0].da = 0;
+    if ("wakeLock" in navigator) { try { lock = await navigator.wakeLock.request("screen"); log("schermo tenuto acceso"); } catch (e) { log("wakeLock no: " + e.name); } }
+    catena = catena.then(function () {
+      return idbPut({ chiave: sid + "|meta", sid: sid, tipo: "meta", json: { avvio: new Date().toISOString(), id: ID, nome: nomeCli, formato: tipo, agente: navigator.userAgent.slice(0, 120) }, ord: nuovoOrd() });
+    }).then(function () { inviaTutto(); });
+    timer = setInterval(function () { tempo.textContent = fmt(trascorsi()); }, 500);
+    vai.textContent = "■ Fine"; vai.className = "fine";
+    $("avviso").style.display = "none"; $("nomeBox").hidden = true;
+    aggiornaStato(0);
+  }
+
+  function chiediFine() {
+    if (confermaFine) { clearTimeout(confermaFine); confermaFine = null; terminaTutto(); return; }
+    vai.textContent = "Sicura di finire? Tocca ancora"; vai.className = "sicura";
+    confermaFine = setTimeout(function () { confermaFine = null; if (attiva) { vai.textContent = "■ Fine"; vai.className = "fine"; } }, 4000);
+  }
+  function terminaTutto() {
+    fermaTutto = true; vai.disabled = true; vai.textContent = "Sto finendo…";
+    if (gapDa !== null) { buchi.push({ da: gapDa, a: trascorsi(), apertoAllaFine: true }); gapDa = null; }
+    var st = S && S.rec && S.rec.state;
+    if (st && st !== "inactive") { try { S.rec.stop(); } catch (e) { finalizza(); } }
+    else finalizza();
+  }
+  async function finalizza() {
+    if (!attiva) return;
+    attiva = false; clearInterval(timer);
+    if (lock) { try { lock.release(); } catch (e) {} lock = null; }
+    var durata = trascorsi();
+    await catena;
+    await idbPut({ chiave: sid + "|fine", sid: sid, tipo: "fine", json: { durata: durata, segmenti: segmenti, buchi: buchi, nome: nomeCli, id: ID, formato: tipo }, ord: nuovoOrd() });
+    finito = true;
+    log("fine: " + fmt(durata) + ", " + segmenti.length + " segmenti, " + buchi.length + " buchi");
+    nascondiAllarme();
+    vai.hidden = true; tempo.textContent = fmt(durata);
+    stato.textContent = "Invio in corso: non chiudere questa pagina…";
+    inviaTutto();
+  }
+  function mostraFatto() {
+    okBox.style.display = "block";
+    okBox.textContent = "✓ Visita salvata su Drive" + (buchi.length ? " (attenzione: " + buchi.length + " interruzion" + (buchi.length > 1 ? "i" : "e") + " durante la registrazione)" : "") + ". Puoi chiudere.";
+    stato.textContent = ""; $("nuova").hidden = false; finito = false;
+  }
+  $("nuova").onclick = function () { location.reload(); };
+  vai.onclick = function () {
+    if (!attiva) { inizia(); return; }
+    if (vai.textContent.indexOf("Riprendi") >= 0) { ripresa(); return; }
+    chiediFine();
+  };
+  window.addEventListener("beforeunload", function (e) { if (attiva) { e.preventDefault(); e.returnValue = ""; } });
+
+  apriDb().then(function () { return idbAll(); }).then(function (l) { if (l.length) { log(l.length + " pezzi in attesa da prima"); aggiornaStato(l.length); inviaTutto(); } });
+})();
+</script>
+</body>
+</html>
