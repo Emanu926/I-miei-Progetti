@@ -10,51 +10,72 @@
   h1 { font-size: 20px; margin: 0 0 6px; }
   p { margin: 0 0 14px; color: #4a5d70; font-size: 15px; }
   button { display: block; width: 100%; padding: 22px; border: 0; border-radius: 18px; background: #c0392b; color: #fff; font: inherit; font-size: 22px; font-weight: 700; }
-  button:disabled { background: #8a8f95; }
+  button.stop { background: #1e6b3a; }
+  #tempo { margin-top: 14px; font-size: 34px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; }
   #log { margin-top: 16px; padding: 12px; background: #fff; border-radius: 12px; white-space: pre-wrap; word-break: break-word; font-size: 15px; line-height: 1.45; min-height: 40px; }
   audio { width: 100%; margin-top: 14px; }
 </style>
 </head>
 <body>
-<h1>Prova registratore</h1>
-<p>Pagina di prova: registra 5 secondi e li riascolti qui. Non salva e non invia niente.</p>
-<button id="vai" type="button">● Registra 5 secondi</button>
+<h1>Prova registratore (v2)</h1>
+<p>Premi per registrare, premi ancora per fermare e riascoltare. Non salva e non invia niente.</p>
+<button id="vai" type="button" class="">● Registra</button>
+<div id="tempo">0:00</div>
 <div id="log"></div>
 <audio id="aud" controls hidden></audio>
 <script>
 (function () {
-  var vai = document.getElementById("vai"), log = document.getElementById("log"), aud = document.getElementById("aud");
+  var vai = document.getElementById("vai"), log = document.getElementById("log"), aud = document.getElementById("aud"), tempo = document.getElementById("tempo");
   function r(t) { log.textContent += t + "\n"; }
   var q = new URLSearchParams(location.search);
-  r("Numero cliente ricevuto dal link: " + (q.get("id") || "(nessuno)"));
+  r("Numero cliente dal link: " + (q.get("id") || "(nessuno)"));
   r("Da icona Home: " + (navigator.standalone ? "si" : "no"));
-  r("Dentro una cornice: " + (window.top !== window.self ? "SI" : "no"));
-  r("MediaRecorder: " + (typeof MediaRecorder !== "undefined" ? "presente" : "ASSENTE"));
-  r("mediaDevices: " + (navigator.mediaDevices && navigator.mediaDevices.getUserMedia ? "presente" : "ASSENTE"));
-  vai.onclick = async function () {
-    aud.hidden = true;
-    if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) || typeof MediaRecorder === "undefined") { r("ESITO: NON POSSIBILE (manca la funzione)"); return; }
-    var stream;
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); r("Permesso microfono: OTTENUTO"); }
-    catch (e) { r("Permesso microfono: NEGATO - " + e.name + ": " + e.message); r("ESITO: NON POSSIBILE qui"); return; }
+  r("Schermo tenuto acceso (wakeLock): " + ("wakeLock" in navigator ? "disponibile" : "NON disponibile"));
+  var stream = null, rec = null, pezzi = [], t0 = 0, timer = null, lock = null, attiva = false, ultimoTick = 0, bucoMax = 0;
+  function fmt(ms) { var s = Math.floor(ms / 1000); return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2); }
+  document.addEventListener("visibilitychange", function () {
+    if (!attiva) return;
+    r((document.hidden ? "[" + fmt(Date.now() - t0) + "] pagina NASCOSTA (schermo bloccato o altra app)" : "[" + fmt(Date.now() - t0) + "] pagina di nuovo visibile"));
+    if (!document.hidden && "wakeLock" in navigator) { navigator.wakeLock.request("screen").then(function (l) { lock = l; }).catch(function () {}); }
+  });
+  async function avvia() {
+    aud.hidden = true; log.textContent = ""; pezzi = []; bucoMax = 0;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch (e) { r("Microfono NEGATO: " + e.name + " - " + e.message); return; }
     var tipi = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"], tipo = "";
     for (var i = 0; i < tipi.length; i++) { if (MediaRecorder.isTypeSupported(tipi[i])) { tipo = tipi[i]; break; } }
-    r("Formato: " + (tipo || "predefinito"));
-    var pezzi = [], rec;
-    try { rec = tipo ? new MediaRecorder(stream, { mimeType: tipo }) : new MediaRecorder(stream); }
-    catch (e) { r("MediaRecorder: ERRORE - " + e.name + ": " + e.message); stream.getTracks().forEach(function (t) { t.stop(); }); return; }
+    rec = tipo ? new MediaRecorder(stream, { mimeType: tipo }) : new MediaRecorder(stream);
     rec.ondataavailable = function (ev) { if (ev.data && ev.data.size) pezzi.push(ev.data); };
-    rec.onstop = function () {
-      stream.getTracks().forEach(function (t) { t.stop(); });
-      var b = new Blob(pezzi, { type: rec.mimeType || tipo || "audio/mp4" });
-      r("Registrato: " + Math.round(b.size / 1024) + " KB (" + (b.type || "?") + ")");
-      r(b.size > 2000 ? "ESITO: FUNZIONA - riascoltalo qui sotto" : "ESITO: file quasi vuoto, controlla");
-      aud.src = URL.createObjectURL(b); aud.hidden = false;
-      vai.disabled = false; vai.textContent = "● Registra 5 secondi";
-    };
-    vai.disabled = true; vai.textContent = "Sto registrando…"; rec.start();
-    setTimeout(function () { try { rec.stop(); } catch (e) { r("Stop: " + e.message); } }, 5000);
-  };
+    rec.onstop = chiudi;
+    stream.getTracks().forEach(function (t) {
+      t.onended = function () { r("[" + fmt(Date.now() - t0) + "] ATTENZIONE: il microfono si e' fermato da solo"); };
+      t.onmute = function () { r("[" + fmt(Date.now() - t0) + "] microfono in pausa (mute)"); };
+      t.onunmute = function () { r("[" + fmt(Date.now() - t0) + "] microfono di nuovo attivo"); };
+    });
+    if ("wakeLock" in navigator) { try { lock = await navigator.wakeLock.request("screen"); r("Schermo tenuto acceso: SI"); } catch (e) { r("Schermo tenuto acceso: NO (" + e.name + ")"); } }
+    rec.start(10000);
+    attiva = true; t0 = Date.now(); ultimoTick = t0;
+    timer = setInterval(function () {
+      var ora = Date.now(); bucoMax = Math.max(bucoMax, ora - ultimoTick); ultimoTick = ora;
+      tempo.textContent = fmt(ora - t0);
+    }, 500);
+    vai.textContent = "■ Ferma"; vai.className = "stop";
+    r("Registrazione partita (" + (tipo || "formato predefinito") + ")");
+  }
+  function ferma() { try { rec.stop(); } catch (e) { r("Stop: " + e.message); } }
+  function chiudi() {
+    attiva = false; clearInterval(timer);
+    stream.getTracks().forEach(function (t) { t.stop(); });
+    if (lock) { try { lock.release(); } catch (e) {} lock = null; }
+    var durata = Date.now() - t0;
+    var b = new Blob(pezzi, { type: rec.mimeType || "audio/mp4" });
+    r("Durata reale: " + fmt(durata) + " - file: " + Math.round(b.size / 1024) + " KB");
+    r("Pausa piu' lunga del contatore: " + Math.round(bucoMax / 1000) + " s (se alta, la pagina e' stata sospesa)");
+    aud.src = URL.createObjectURL(b); aud.hidden = false;
+    r("Riascolta: la durata del player deve essere vicina a quella reale");
+    vai.textContent = "● Registra"; vai.className = "";
+  }
+  vai.onclick = function () { if (attiva) ferma(); else avvia(); };
 })();
 </script>
 </body>
