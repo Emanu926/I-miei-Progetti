@@ -25,14 +25,18 @@
   details { margin-top: 18px; font-size: 13px; color: #4a5d70; }
   pre { white-space: pre-wrap; word-break: break-word; margin: 6px 0 0; }
   [hidden] { display: none !important; }
+  #sugg { margin: -6px 0 12px; }
+  #sugg button { display: block; width: 100%; text-align: left; padding: 11px 13px; margin: 0 0 6px; border: 2px solid #c9d4e0; border-radius: 12px; background: #fff; color: #12263a; font-size: 17px; font-weight: 600; }
+  #sugg button small { color: #4a5d70; font-weight: 400; }
 </style>
 </head>
 <body>
 <h1>🎙️ Registra visita</h1>
 <p class="sub" id="cliente"></p>
-<div id="nomeBox" hidden>
-  <label for="nome">Nome del cliente (se non è in elenco)</label>
-  <input type="text" id="nome" autocomplete="off" autocapitalize="words">
+<div id="nomeBox">
+  <label for="nome">Nome del cliente: scrivi le prime lettere e scegli, oppure scrivilo tu</label>
+  <input type="text" id="nome" autocomplete="off" autocapitalize="words" placeholder="es. Rossi">
+  <div id="sugg"></div>
 </div>
 <div class="avviso" id="avviso">Puoi bloccare lo schermo e mettere il telefono in tasca. <b>Non usare altre app con video o audio e non rispondere a telefonate</b>: interrompono la registrazione.</div>
 <button id="vai" type="button">● Registra</button>
@@ -59,8 +63,36 @@
     if (mk) { K = mk[1]; localStorage.setItem("regK", K); } else { K = localStorage.getItem("regK") || ""; }
   } catch (e) { K = mk ? mk[1] : ""; }
   if (history.replaceState && location.hash) { try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {} }
-  $("cliente").textContent = ID ? "Cliente numero " + ID : "Cliente non collegato: scrivi il nome qui sotto";
-  if (!ID) $("nomeBox").hidden = false;
+  $("cliente").textContent = ID ? "Cliente numero " + ID : "";
+
+  /* 02/12/2026: nomi dei clienti dal ricevitore (che li legge da dati.json su Drive, solo con la chiave).
+     Si scrive qualche lettera e si sceglie; se il cliente non c'è, resta il nome scritto a mano.
+     I nomi restano solo in memoria nella pagina: niente salvato sul telefono, niente nel sito pubblico. */
+  var CLIENTI = [];
+  function norm(s) { return String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, ""); }
+  function caricaClienti() {
+    if (!K) return;
+    fetch(URL_RICEVITORE, { method: "POST", body: JSON.stringify({ k: K, tipo: "clienti" }) })
+      .then(function (r) { return r.json(); })
+      .then(function (j) { if (j && j.ok && j.clienti) { CLIENTI = j.clienti; log(CLIENTI.length + " clienti in elenco"); mostraSugg(); } else { log("elenco clienti: " + (j && j.err)); } })
+      .catch(function (e) { log("elenco clienti non caricato: " + e.message); });
+  }
+  function mostraSugg() {
+    var box = $("sugg"), q = norm($("nome").value).trim();
+    box.innerHTML = "";
+    if (q.length < 2) return;
+    var esatto = CLIENTI.some(function (c) { return norm(c.n) === q; });
+    if (esatto) return;
+    CLIENTI.filter(function (c) { return norm(c.n + " " + c.l).indexOf(q) >= 0; }).slice(0, 8).forEach(function (c) {
+      var b = document.createElement("button"); b.type = "button";
+      b.textContent = c.n;
+      if (c.l) { var sm = document.createElement("small"); sm.textContent = " · " + c.l; b.appendChild(sm); }
+      b.onclick = function () { $("nome").value = c.n; box.innerHTML = ""; $("nome").blur(); };
+      box.appendChild(b);
+    });
+  }
+  $("nome").addEventListener("input", mostraSugg);
+  caricaClienti();
   if (!K) { errBox.style.display = "block"; errBox.textContent = "Manca la chiave: apri questa pagina dal tastino dell'app (o dal link che ti è stato mandato)."; vai.disabled = true; }
 
   /* coda sul telefono (IndexedDB), con ripiego in memoria */
@@ -221,7 +253,7 @@
     }).then(function () { inviaTutto(); });
     timer = setInterval(function () { tempo.textContent = fmt(trascorsi()); }, 500);
     vai.textContent = "■ Fine"; vai.className = "fine";
-    $("avviso").style.display = "none"; $("nomeBox").hidden = true;
+    $("avviso").style.display = "none";   /* il nome resta modificabile anche durante la registrazione */
     aggiornaStato(0);
   }
 
@@ -242,6 +274,7 @@
     attiva = false; clearInterval(timer);
     if (lock) { try { lock.release(); } catch (e) {} lock = null; }
     var durata = trascorsi();
+    nomeCli = ($("nome").value || "").trim() || nomeCli;   /* vale il nome scritto/scelto anche a registrazione iniziata */
     await catena;
     await idbPut({ chiave: sid + "|fine", sid: sid, tipo: "fine", json: { durata: durata, segmenti: segmenti, buchi: buchi, nome: nomeCli, id: ID, formato: tipo }, ord: nuovoOrd() });
     finito = true;
