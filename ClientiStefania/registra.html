@@ -24,6 +24,7 @@
   #errore { display: none; margin-top: 14px; padding: 14px; border-radius: 14px; background: #fde8e6; color: #8a1f14; font-size: 17px; line-height: 1.35; }
   details { margin-top: 18px; font-size: 13px; color: #4a5d70; }
   pre { white-space: pre-wrap; word-break: break-word; margin: 6px 0 0; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
@@ -95,9 +96,9 @@
   }
 
   /* invio a Drive */
-  var inviando = false, inviati = 0, bloccoChiave = false, finito = false;
+  var inviando = false, inviati = 0, bloccoChiave = false, finito = false, chiusa = false;
   function aggiornaStato(pend) {
-    if (bloccoChiave) { stato.textContent = ""; return; }
+    if (bloccoChiave || (chiusa && !pend)) { stato.textContent = ""; return; }
     if (!sid) { stato.textContent = pend ? "Ci sono " + pend + " pezzi di una registrazione precedente da inviare…" : ""; return; }
     stato.textContent = (inviati ? "Inviati " + inviati + " pezzi su Drive" : "Registrazione in corso") + (pend ? " · " + pend + " in attesa" : "");
   }
@@ -209,7 +210,7 @@
     errBox.style.display = "none"; okBox.style.display = "none"; nascondiAllarme();
     if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) || typeof MediaRecorder === "undefined") { errBox.style.display = "block"; errBox.textContent = "Questo telefono non permette di registrare da qui."; return; }
     nomeCli = ($("nome").value || "").trim();
-    sid = nuovaSid(); nSeg = 0; segmenti = []; buchi = []; gapDa = null; fermaTutto = false; finito = false; inviati = 0;
+    sid = nuovaSid(); nSeg = 0; segmenti = []; buchi = []; gapDa = null; fermaTutto = false; finito = false; inviati = 0; chiusa = false;
     try { await avviaSegmento(); }
     catch (e) { errBox.style.display = "block"; errBox.textContent = "Microfono non concesso (" + e.name + "). Controlla i permessi di Safari per questo sito."; sid = ""; return; }
     attiva = true; t0 = Date.now();
@@ -252,8 +253,12 @@
   }
   function mostraFatto() {
     okBox.style.display = "block";
-    okBox.textContent = "✓ Visita salvata su Drive" + (buchi.length ? " (attenzione: " + buchi.length + " interruzion" + (buchi.length > 1 ? "i" : "e") + " durante la registrazione)" : "") + ". Puoi chiudere.";
-    stato.textContent = ""; $("nuova").hidden = false; finito = false;
+    okBox.textContent = "✓ Visita salvata su Drive" + (buchi.length ? " (attenzione: " + buchi.length + " interruzion" + (buchi.length > 1 ? "i" : "e") + " durante la registrazione)" : "") + ".";
+    var esci = document.createElement("div");
+    esci.style.cssText = "font-size:16px;font-weight:400;margin-top:8px";
+    esci.textContent = "Hai finito: per uscire torna alla schermata Home del telefono (o chiudi la scheda di Safari).";
+    okBox.appendChild(esci);
+    chiusa = true; stato.textContent = ""; $("nuova").hidden = false; finito = false;
   }
   $("nuova").onclick = function () { location.reload(); };
   vai.onclick = function () {
