@@ -28,9 +28,12 @@
   #sugg { margin: -6px 0 12px; }
   #sugg button { display: block; width: 100%; text-align: left; padding: 11px 13px; margin: 0 0 6px; border: 2px solid #c9d4e0; border-radius: 12px; background: #fff; color: #12263a; font-size: 17px; font-weight: 600; }
   #sugg button small { color: #4a5d70; font-weight: 400; }
+  #torna { display: inline-block; margin: 0 0 12px; padding: 10px 16px; border: 2px solid #3a5a7c; border-radius: 22px; color: #3a5a7c; background: #fff; font-size: 17px; font-weight: 700; text-decoration: none; }
 </style>
 </head>
 <body>
+<!-- 02/12/2026: tasto per tornare all'app Clienti Stefania (nascosto mentre si registra e finché l'invio non è finito) -->
+<a id="torna" href="https://script.google.com/macros/s/AKfycbyYtxmIay0j80y0rgwagLinalcI8O_f8Z9NpnV4vsJVqlTEHUjd0MKcavIHOYXPNQWC/exec">← Torna all'app</a>
 <h1>🎙️ Registra visita</h1>
 <p class="sub" id="cliente"></p>
 <div id="nomeBox">
@@ -253,6 +256,7 @@
     }).then(function () { inviaTutto(); });
     timer = setInterval(function () { tempo.textContent = fmt(trascorsi()); }, 500);
     vai.textContent = "■ Fine"; vai.className = "fine";
+    $("torna").hidden = true;
     $("avviso").style.display = "none";   /* il nome resta modificabile anche durante la registrazione */
     aggiornaStato(0);
   }
@@ -289,9 +293,10 @@
     okBox.textContent = "✓ Visita salvata su Drive" + (buchi.length ? " (attenzione: " + buchi.length + " interruzion" + (buchi.length > 1 ? "i" : "e") + " durante la registrazione)" : "") + ".";
     var esci = document.createElement("div");
     esci.style.cssText = "font-size:16px;font-weight:400;margin-top:8px";
-    esci.textContent = "Hai finito: per uscire torna alla schermata Home del telefono (o chiudi la scheda di Safari).";
     okBox.appendChild(esci);
     chiusa = true; stato.textContent = ""; $("nuova").hidden = false; finito = false;
+    esci.textContent = "Hai finito: tocca «← Torna all'app» in alto (o torna alla schermata Home del telefono).";
+    $("torna").hidden = false; window.scrollTo(0, 0);
   }
   $("nuova").onclick = function () { location.reload(); };
   vai.onclick = function () {
